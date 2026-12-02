@@ -96,6 +96,15 @@ def test_worker_cancel_rewrites_menclose():
     assert '<mrow class="mml-cancel">' in r["mathml"]
 
 
+def test_worker_boldsymbol_first_use():
+    # \boldsymbol (a consumer sty's \vec) lives in an autoload package; the
+    # synchronous tex2mml API can't service autoload's async retry, so its FIRST
+    # use in a fresh worker failed with "MathJax retry" until it was eagerly loaded.
+    (r,) = worker_roundtrip([{"id": 1, "latex": "\\boldsymbol{x} \\cdot \\boldsymbol{y}", "display": True}])
+    assert "error" not in r, r
+    assert "bold" in r["mathml"]
+
+
 def test_worker_malformed_protocol_exits_nonzero():
     proc = subprocess.run(["node", WORKER, STY], input="not json\n",
                           capture_output=True, text=True, timeout=120)

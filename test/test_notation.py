@@ -38,14 +38,14 @@ def test_scan_finds_declarations():
               "\\notation{\\rationals}{\\mathbb{Q}}\n"
               "Body.\n\\end{definition}\n")
         reg = scan_content(tmp)
-        assert reg == {"integers": "\\mathbb{Z}", "rationals": "\\mathbb{Q}"}, reg
+        assert reg == {"integers": ("\\mathbb{Z}", 0), "rationals": ("\\mathbb{Q}", 0)}, reg
 
 
 def test_scan_handles_nested_braces_in_expansion():
     with tempfile.TemporaryDirectory() as tmp:
         write(tmp, "a.tex", "\\notation{\\pow}{\\mathcal{P}\\{x\\}}")
         reg = scan_content(tmp)
-        assert reg == {"pow": "\\mathcal{P}\\{x\\}"}, reg
+        assert reg == {"pow": ("\\mathcal{P}\\{x\\}", 0)}, reg
 
 
 def test_scan_ignores_comments():
@@ -55,7 +55,22 @@ def test_scan_ignores_comments():
               "text 100\\% pure % \\notation{\\alsodead}{Y}\n"
               "\\notation{\\live}{\\mathbb{L}}\n")
         reg = scan_content(tmp)
-        assert reg == {"live": "\\mathbb{L}"}, reg
+        assert reg == {"live": ("\\mathbb{L}", 0)}, reg
+
+
+def test_scan_parameterised_macro():
+    with tempfile.TemporaryDirectory() as tmp:
+        write(tmp, "a.tex",
+              "\\notation{\\bigO}{\\mathcal{O}\\!\\left(#1\\right)}")
+        reg = scan_content(tmp)
+        assert reg == {"bigO": ("\\mathcal{O}\\!\\left(#1\\right)", 1)}, reg
+
+
+def test_scan_parameterised_arity_two():
+    with tempfile.TemporaryDirectory() as tmp:
+        write(tmp, "a.tex", "\\notation{\\myfrac}{\\frac{#1}{#2}}")
+        reg = scan_content(tmp)
+        assert reg == {"myfrac": ("\\frac{#1}{#2}", 2)}, reg
 
 
 def test_scan_duplicate_is_error_with_both_locations():
@@ -111,11 +126,11 @@ def test_registry_lifecycle():
         try:
             write(tmp, "content/a.tex", "\\notation{\\integers}{\\mathbb{Z}}")
             reset_registry()
-            assert get_registry() == {"integers": "\\mathbb{Z}"}
+            assert get_registry() == {"integers": ("\\mathbb{Z}", 0)}
             assert refresh_registry() is False  # unchanged
             write(tmp, "content/a.tex", "\\notation{\\integers}{\\mathbf{Z}}")
             assert refresh_registry() is True
-            assert get_registry() == {"integers": "\\mathbf{Z}"}
+            assert get_registry() == {"integers": ("\\mathbf{Z}", 0)}
         finally:
             os.chdir(old_cwd)
             reset_registry()
@@ -134,8 +149,8 @@ def test_registry_empty_without_content_dir():
 
 
 def test_set_registry_for_tests():
-    set_registry({"foo": "\\mathbb{F}"})
-    assert get_registry() == {"foo": "\\mathbb{F}"}
+    set_registry({"foo": ("\\mathbb{F}", 0)})
+    assert get_registry() == {"foo": ("\\mathbb{F}", 0)}
     reset_registry()
 
 
@@ -143,7 +158,7 @@ def test_write_notation_sty():
     from latexblocks.notation import write_notation_sty
     with tempfile.TemporaryDirectory() as tmp:
         out = os.path.join(tmp, "mathnotes-notation.sty")
-        set_registry({"integers": "\\mathbb{Z}", "rationals": "\\mathbb{Q}"})
+        set_registry({"integers": ("\\mathbb{Z}", 0), "rationals": ("\\mathbb{Q}", 0)})
         try:
             assert write_notation_sty(out) is True
             text = open(out).read()
@@ -156,6 +171,19 @@ def test_write_notation_sty():
             reset_registry()
 
 
+def test_write_notation_sty_parameterised():
+    from latexblocks.notation import write_notation_sty
+    with tempfile.TemporaryDirectory() as tmp:
+        out = os.path.join(tmp, "mathnotes-notation.sty")
+        set_registry({"bigO": ("\\mathcal{O}\\!\\left(#1\\right)", 1)})
+        try:
+            assert write_notation_sty(out) is True
+            text = open(out).read()
+            assert "\\providecommand{\\bigO}[1]{\\mathcal{O}\\!\\left(#1\\right)}" in text
+        finally:
+            reset_registry()
+
+
 def test_write_notation_sty_default_path_creates_missing_dir():
     # Default notation_sty_path is "latex/mathnotes-notation.sty"; writing it
     # from a cwd with no latex/ dir must create the dir, not raise.
@@ -163,7 +191,7 @@ def test_write_notation_sty_default_path_creates_missing_dir():
     old_cwd = os.getcwd()
     with tempfile.TemporaryDirectory() as tmp:
         os.chdir(tmp)
-        set_registry({"integers": "\\mathbb{Z}"})
+        set_registry({"integers": ("\\mathbb{Z}", 0)})
         try:
             assert write_notation_sty() is True
             assert os.path.exists(os.path.join(tmp, "latex", "mathnotes-notation.sty"))
@@ -177,7 +205,7 @@ def test_write_notation_sty_custom_filename_providespackage():
     from latexblocks.notation import write_notation_sty
     with tempfile.TemporaryDirectory() as tmp:
         out = os.path.join(tmp, "myproj-notation.sty")
-        set_registry({"integers": "\\mathbb{Z}"})
+        set_registry({"integers": ("\\mathbb{Z}", 0)})
         try:
             assert write_notation_sty(out) is True
             text = open(out).read()
@@ -209,7 +237,13 @@ if __name__ == "__main__":
     print("PASS: set_registry test helper")
     test_write_notation_sty()
     print("PASS: write_notation_sty")
+    test_write_notation_sty_parameterised()
+    print("PASS: write_notation_sty parameterised")
     test_write_notation_sty_default_path_creates_missing_dir()
     print("PASS: write_notation_sty default path creates dir")
     test_write_notation_sty_custom_filename_providespackage()
     print("PASS: write_notation_sty custom filename ProvidesPackage")
+    test_scan_parameterised_macro()
+    print("PASS: scan parameterised macro")
+    test_scan_parameterised_arity_two()
+    print("PASS: scan parameterised arity two")

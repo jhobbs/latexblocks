@@ -403,7 +403,7 @@ def test_unconvertible_math_is_dialect_error_with_line():
 
 def test_render_math_wraps_registered_notation():
     from latexblocks import notation
-    notation.set_registry({"integers": "\\mathbb{Z}"})
+    notation.set_registry({"integers": ("\\mathbb{Z}", 0)})
     try:
         mml = render_math("x \\in \\integers", display=False)
         assert "notation-ref--integers" in mml, mml
@@ -422,7 +422,7 @@ def test_render_math_wraps_registered_notation():
 
 def test_notation_declaration_parsed():
     from latexblocks import notation
-    notation.set_registry({"integers": "\\mathbb{Z}"})
+    notation.set_registry({"integers": ("\\mathbb{Z}", 0)})
     try:
         doc = page(
             "\\begin{definition}[Integers]\\label{integers}\n"
@@ -440,7 +440,7 @@ def test_notation_declaration_parsed():
 
 def test_notation_outside_block_is_error():
     from latexblocks import notation
-    notation.set_registry({"integers": "\\mathbb{Z}"})
+    notation.set_registry({"integers": ("\\mathbb{Z}", 0)})
     try:
         expect_error("\\notation{\\integers}{\\mathbb{Z}}", "\\notation")
     finally:
@@ -465,7 +465,7 @@ def test_notation_mismatch_with_registry_is_error():
 
 def test_duplicate_notation_name_in_block_is_error():
     from latexblocks import notation
-    notation.set_registry({"integers": "\\mathbb{Z}"})
+    notation.set_registry({"integers": ("\\mathbb{Z}", 0)})
     try:
         expect_error(
             "\\begin{definition}[Integers]\n"
@@ -882,12 +882,13 @@ def test_intertext_outside_alignment_is_loud():
 
 def test_blank_line_inside_math_keeps_alttext_intact():
     # MathJax treats a blank line inside math as a space (pdflatex would
-    # reject it; existing content relies on the tolerance). The worker
-    # writes newlines into alttext as character references, so paragraph
-    # splitting never cuts the attribute in two.
+    # reject it; existing content relies on the tolerance). render_math
+    # collapses newlines in math source to single spaces (MathJax's \text{}
+    # would otherwise swallow them), so no raw newline reaches the alttext
+    # and paragraph splitting never cuts the attribute in two.
     h = prose("Before\n\\[ a\n\n+ b \\]\nafter.")
     assert h.count("<p>") == 1, h
-    assert 'alttext="a&#10;&#10;+ b"' in h, h
+    assert 'alttext="a + b"' in h, h
     h = prose("\\begin{align*} a &= b \\\\ \\intertext{one\n\ntwo} c &= d \\end{align*}")
     assert h.count("<p>") == 1 and "one two" in h, h
 

@@ -575,10 +575,15 @@ def render_block_html(block: MathBlock, content_html: str, url: str) -> str:
         names = ", ".join(text_with_math_to_html(t.title) for t in block.terms)
         parts.append(f'<span class="block-terms">(also defines: {names})</span>')
     if block.notations:
+        import re as _re
         from .latex_processor import render_math  # local: latex_processor imports this module
 
+        def _display_expansion(exp: str) -> str:
+            return _re.sub(r"#\d+", r"\\cdot", exp)
+
         rendered = ", ".join(
-            render_math(expansion, display=False) for _, expansion in block.notations
+            render_math(_display_expansion(expansion), display=False)
+            for _, expansion in block.notations
         )
         parts.append(f'<span class="block-notation">Notation: {rendered}</span>')
     if block.tags:

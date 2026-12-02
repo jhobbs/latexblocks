@@ -60,7 +60,7 @@ if (!styPath) {
 }
 
 const MathJax = await mathjax.init({
-  loader: { load: ['input/tex', '[tex]/cancel', '[tex]/html'] },
+  loader: { load: ['input/tex', '[tex]/cancel', '[tex]/html', '[tex]/boldsymbol'] },
   startup: {
     // intertext is our own TeX extension (tex-intertext.mjs); a package
     // must be registered after input/tex loads and before the jax is built
@@ -72,11 +72,14 @@ const MathJax = await mathjax.init({
   tex: {
     // input/tex bundles base+ams+newcommand+autoload. noundefined would
     // render undefined macros as red text instead of erroring; drop it so
-    // every bad expression is a loud build failure. cancel and html are
-    // eagerly loaded here because the synchronous tex2mml API cannot service
-    // autoload's async retry mechanism (html provides \class, which
-    // render_math uses to tag notation references).
-    packages: { '[-]': ['noundefined'], '[+]': ['cancel', 'html', 'intertext'] },
+    // every bad expression is a loud build failure. cancel, html and
+    // boldsymbol are eagerly loaded here because the synchronous tex2mml API
+    // cannot service autoload's async retry mechanism — autoloaded macros
+    // fail their FIRST use per worker with "MathJax retry" (html provides
+    // \class, which render_math uses to tag notation references; \boldsymbol
+    // is the consumer sty's \vec). Any other autoload-package macro a dialect
+    // adopts must be added to both lists here.
+    packages: { '[-]': ['noundefined'], '[+]': ['cancel', 'html', 'intertext', 'boldsymbol'] },
     macros: parseStyMacros(readFileSync(styPath, 'utf8')),
     formatError: (_jax, err) => { throw err; },
   },

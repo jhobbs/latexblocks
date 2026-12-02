@@ -1,12 +1,19 @@
 """Global notation-macro registry.
 
 \\notation{\\integers}{\\mathbb{Z}} inside a content block declares a
-zero-argument math macro whose occurrences in math render as the expansion
-AND cross-reference the declaring block. Because any file may use a macro
-declared in any other file, the name -> expansion table must exist before
-the first file is parsed: scan_content() is a cheap regex pre-scan over
-content/**/*.tex (comments stripped), independent of the pylatexenc parse
-that later associates each macro with its declaring block.
+math macro whose occurrences in math render as the expansion AND
+cross-reference the declaring block. Arity is inferred from the expansion:
+if it contains #1, #2, … the macro takes that many arguments, e.g.
+
+    \\notation{\\bigO}{\\mathcal{O}\\!\\left(#1\\right)}
+
+declares a one-argument macro. Zero-argument macros are the common case.
+
+Because any file may use a macro declared in any other file, the
+name -> (expansion, arity) table must exist before the first file is
+parsed: scan_content() is a cheap regex pre-scan over content/**/*.tex
+(comments stripped), independent of the pylatexenc parse that later
+associates each macro with its declaring block.
 
 Expansions may use .sty MATH MACROS and MathJax builtins but not other
 notation macros: the Python-side wrapping in render_math() substitutes
@@ -55,9 +62,15 @@ def _read_group(text: str, pos: int, filepath: str, line: int) -> Tuple[str, int
     return text[pos + 1:i - 1], i
 
 
-def scan_file(filepath: str, source: str) -> Dict[str, Tuple[str, int]]:
-    """name -> (expansion, line) for one file's \\notation declarations."""
-    found: Dict[str, Tuple[str, int]] = {}
+def _infer_arity(expansion: str) -> int:
+    """Return the highest parameter index in expansion (0 if none)."""
+    nums = re.findall(r"#(\d+)", expansion)
+    return max((int(n) for n in nums), default=0)
+
+
+def scan_file(filepath: str, source: str) -> Dict[str, Tuple[str, int, int]]:
+    """name -> (expansion, arity, line) for one file's \\notation declarations."""
+    found: Dict[str, Tuple[str, int, int]] = {}
     stripped = "\n".join(_COMMENT_RE.sub("", ln) for ln in source.split("\n"))
     for m in _NAME_RE.finditer(stripped):
         line = stripped[: m.start()].count("\n") + 1
@@ -66,7 +79,7 @@ def scan_file(filepath: str, source: str) -> Dict[str, Tuple[str, int]]:
         if not name_match:
             raise NotationError(
                 f"{filepath}:{line}: \\notation's first argument must be a "
-                f"single zero-argument macro like {{\\integers}}, got '{name_group}'")
+                f"single macro name like {{\\integers}}, got '{name_group}'")
         while after < len(stripped) and stripped[after].isspace():
             after += 1
         expansion, _ = _read_group(stripped, after, filepath, line)
@@ -77,12 +90,14 @@ def scan_file(filepath: str, source: str) -> Dict[str, Tuple[str, int]]:
         if name in found:
             raise NotationError(
                 f"{filepath}:{line}: \\{name} declared more than once in this file")
-        found[name] = (expansion, line)
+        found[name] = (expansion, _infer_arity(expansion), line)
     return found
 
 
-def scan_content(content_dir: Optional[str] = None) -> Dict[str, str]:
+def scan_content(content_dir: Optional[str] = None) -> Dict[str, Tuple[str, int]]:
     """Pre-scan all .tex files for \\notation declarations.
+
+    Returns name -> (expansion, arity).
 
     Raises NotationError (with every relevant file:line) on duplicate
     names, collisions with .sty MATH MACROS names, and expansions that
@@ -90,7 +105,7 @@ def scan_content(content_dir: Optional[str] = None) -> Dict[str, str]:
     """
     from .config import get_config, sty_path
     content_dir = content_dir or get_config().content_dir
-    declared: Dict[str, Tuple[str, str, int]] = {}  # name -> (expansion, file, line)
+    declared: Dict[str, Tuple[str, int, str, int]] = {}  # name -> (expansion, arity, file, line)
     sty_names = _sty_macro_names()
     for root, dirs, files in os.walk(content_dir):
         dirs[:] = sorted(d for d in dirs if not d.startswith("."))
@@ -100,19 +115,19 @@ def scan_content(content_dir: Optional[str] = None) -> Dict[str, str]:
             filepath = os.path.join(root, fname)
             with open(filepath, "r", encoding="utf-8") as f:
                 source = f.read()
-            for name, (expansion, line) in scan_file(filepath, source).items():
+            for name, (expansion, arity, line) in scan_file(filepath, source).items():
                 if name in declared:
                     prev = declared[name]
                     raise NotationError(
                         f"{filepath}:{line}: \\{name} already declared at "
-                        f"{prev[1]}:{prev[2]}")
+                        f"{prev[2]}:{prev[3]}")
                 if name in sty_names:
                     raise NotationError(
                         f"{filepath}:{line}: \\{name} collides with a macro in "
                         f"{sty_path()} MATH MACROS")
-                declared[name] = (expansion, filepath, line)
+                declared[name] = (expansion, arity, filepath, line)
     names = set(declared)
-    for name, (expansion, filepath, line) in declared.items():
+    for name, (expansion, arity, filepath, line) in declared.items():
         used = set(re.findall(r"\\([A-Za-z]+)", expansion)) & names
         if used:
             used_list = ", ".join("\\" + u for u in sorted(used))
@@ -120,15 +135,16 @@ def scan_content(content_dir: Optional[str] = None) -> Dict[str, str]:
                 f"{filepath}:{line}: \\{name}'s expansion uses other notation "
                 f"macro(s) {used_list} — expansions may only use .sty macros "
                 f"and MathJax builtins")
-    return {name: exp for name, (exp, _, _) in declared.items()}
+    return {name: (exp, arity) for name, (exp, arity, _, _) in declared.items()}
 
 
 # --- module-level registry (lazy; explicit refresh from the build) ---
 
-_registry: Optional[Dict[str, str]] = None
+_registry: Optional[Dict[str, Tuple[str, int]]] = None
 
 
-def get_registry() -> Dict[str, str]:
+def get_registry() -> Dict[str, Tuple[str, int]]:
+    """Return name -> (expansion, arity) for all declared notation macros."""
     global _registry
     if _registry is None:
         from .config import get_config
@@ -165,7 +181,7 @@ def reset_registry() -> None:
     _registry = None
 
 
-def set_registry(registry: Dict[str, str]) -> None:
+def set_registry(registry: Dict[str, Tuple[str, int]]) -> None:
     global _registry
     _registry = dict(registry)
 
@@ -193,7 +209,9 @@ def write_notation_sty(path: Optional[str] = None) -> bool:
     stem = os.path.splitext(os.path.basename(path))[0]
     lines = [_sty_header(stem)]
     for name in sorted(registry):
-        lines.append(f"\\providecommand{{\\{name}}}{{{registry[name]}}}\n")
+        expansion, arity = registry[name]
+        arity_spec = f"[{arity}]" if arity else ""
+        lines.append(f"\\providecommand{{\\{name}}}{arity_spec}{{{expansion}}}\n")
     content = "".join(lines)
     try:
         with open(path, "r", encoding="utf-8") as f:

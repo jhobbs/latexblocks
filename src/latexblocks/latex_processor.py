@@ -40,21 +40,87 @@ from . import notation
 import html as html_lib
 
 
+def _read_brace_group(text: str, pos: int) -> Tuple[str, int]:
+    """Return (contents, position after closing brace) for the {...} group at
+    text[pos]. Brace-counted, backslash-escape aware. Returns ('', pos) if
+    text[pos] != '{' (caller treats this as a missing argument)."""
+    if pos >= len(text) or text[pos] != "{":
+        return "", pos
+    depth, i = 1, pos + 1
+    while i < len(text) and depth > 0:
+        if text[i] == "\\":
+            i += 1
+        elif text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+        i += 1
+    return text[pos + 1:i - 1], i
+
+
 def _wrap_notation_macros(latex: str) -> str:
-    """Rewrite registered notation macros (\\integers) as
-    \\class{notation-ref notation-ref--integers}{<expansion>} so the emitted
-    MathML carries an identifiable class for the resolver to stamp. The
-    worker never sees notation names — expansions substitute here."""
+    """Rewrite registered notation macros as \\class{notation-ref …}{<expansion>}
+    so the emitted MathML carries an identifiable class for the resolver to stamp.
+    Zero-argument macros (\\integers) are handled by a single regex pass.
+    Parameterised macros (\\bigO{h^2}) are handled by a brace-balanced scan.
+    The worker never sees notation names — expansions substitute here."""
     registry = notation.get_registry()
     if not registry:
         return latex
-    names = "|".join(sorted(registry, key=len, reverse=True))
-    pattern = re.compile(r"\\(" + names + r")(?![A-Za-z])")
-    return pattern.sub(
-        lambda m: "\\class{notation-ref notation-ref--%s}{%s}"
-        % (m.group(1), registry[m.group(1)]),
-        latex,
-    )
+
+    zero = {name: exp for name, (exp, arity) in registry.items() if arity == 0}
+    param = {name: (exp, arity) for name, (exp, arity) in registry.items() if arity > 0}
+
+    if zero:
+        names = "|".join(sorted(zero, key=len, reverse=True))
+        pattern = re.compile(r"\\(" + names + r")(?![A-Za-z])")
+        latex = pattern.sub(
+            lambda m: "\\class{notation-ref notation-ref--%s}{%s}"
+            % (m.group(1), zero[m.group(1)]),
+            latex,
+        )
+
+    for name, (expansion, arity) in sorted(param.items(), key=lambda kv: -len(kv[0])):
+        latex = _wrap_param_notation(latex, name, expansion, arity)
+
+    return latex
+
+
+def _wrap_param_notation(latex: str, name: str, expansion: str, arity: int) -> str:
+    """Replace \\name{a1}…{aN} with the notation-wrapped expanded form."""
+    result: List[str] = []
+    search_pat = re.compile(r"\\" + re.escape(name) + r"(?![A-Za-z])")
+    i = 0
+    while i < len(latex):
+        m = search_pat.search(latex, i)
+        if not m:
+            result.append(latex[i:])
+            break
+        result.append(latex[i:m.start()])
+        pos = m.end()
+        args: List[str] = []
+        for _ in range(arity):
+            while pos < len(latex) and latex[pos] in " \t\n":
+                pos += 1
+            arg, new_pos = _read_brace_group(latex, pos)
+            if new_pos == pos:
+                # no brace group — leave macro untouched and move past it
+                args = []
+                break
+            args.append(arg)
+            pos = new_pos
+        if len(args) == arity:
+            exp = expansion
+            for j in range(arity, 0, -1):
+                exp = exp.replace(f"#{j}", args[j - 1])
+            result.append(
+                f"\\class{{notation-ref notation-ref--{name}}}{{{exp}}}"
+            )
+            i = pos
+        else:
+            result.append(latex[m.start():m.end()])
+            i = m.end()
+    return "".join(result)
 
 
 # Structural shorthand macros (\bal ... \eal): one-line \def's read from the
@@ -216,7 +282,11 @@ def render_math(latex: str, display: bool, alttext: Optional[str] = None) -> str
     source when `latex` is not (display environments substitute placeholders
     for their \\intertext prose).
     """
-    stripped = latex.strip()
+    # TeX treats a newline as a space, but MathJax's \text{} swallows
+    # newlines outright ("unstable\n equilibrium" -> "unstableequilibrium"),
+    # so source files hard-wrapped inside math would lose spaces. Collapse
+    # newlines (and surrounding indentation) to single spaces up front.
+    stripped = re.sub(r"\s*\n\s*", " ", latex.strip())
     return get_converter().convert(
         _wrap_notation_macros(stripped), display,
         alttext=stripped if alttext is None else alttext)
@@ -814,18 +884,20 @@ class _Parser:
         expansion = exp_group.latex_verbatim().strip()
         if expansion.startswith("{") and expansion.endswith("}"):
             expansion = expansion[1:-1].strip()
-        if notation.get_registry().get(name) != expansion:
+        reg_entry = notation.get_registry().get(name)
+        if reg_entry is None or reg_entry[0] != expansion:
             # Not necessarily drift: this file may have just been edited and
             # parsed before the build's refresh point (build_index refreshes
             # after build_url_mappings has already re-parsed changed files).
             # Rescan once before declaring the scan and the parser diverged.
             notation.refresh_registry()
         registry = notation.get_registry()
-        if registry.get(name) != expansion:
+        reg_entry = registry.get(name)
+        if reg_entry is None or reg_entry[0] != expansion:
             self._err(
                 n,
                 f"\\notation{{\\{name}}} disagrees with the pre-scan registry "
-                f"(scan saw {registry.get(name)!r}) — notation.scan_file and the "
+                f"(scan saw {reg_entry!r}) — notation.scan_file and the "
                 f"parser have drifted",
             )
         return name, expansion

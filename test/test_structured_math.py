@@ -266,7 +266,7 @@ def test_render_block_html_title_goes_through_math_seam():
 
 def test_render_block_html_shows_notation():
     from latexblocks import notation
-    notation.set_registry({"integers": "\\mathbb{Z}"})
+    notation.set_registry({"integers": ("\\mathbb{Z}", 0)})
     try:
         b = MathBlock(
             block_type=MathBlockType.DEFINITION,
